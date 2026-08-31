@@ -14,9 +14,6 @@ class Strings:
     author_url = "https://tsoolgee.uk/"
     author_credit = "מאת צול גאה"
     author_tip = "האתר של צול גאה — tsoolgee.uk"
-    forum_url = "https://mitmachim.top/post/1236046"
-    forum_label = "הנושא בפורום"
-    forum_tip = "דיון, באגים והצעות — mitmachim.top"
     beta_label = "בטא"
     beta_tip = "גרסת בטא {v} — לחיצה בודקת אם יצאה גרסה חדשה"
 
@@ -411,6 +408,7 @@ class Strings:
     update_open_page = "פתיחת דף הגרסאות"
     update_available_toast = "גרסה {v} זמינה — תפריט ← בדיקת עדכונים"
     s_auto_update = "בדיקת עדכונים אוטומטית בהפעלה"
+    s_invert_page_drag = "היפוך כיוון הגרירה בין הלשוניות"
     update_banner = "יצאה גרסה חדשה: {v}   (מותקנת אצלכם {c})"
     update_banner_button = "הורדה והתקנה"
     update_banner_notes = "מה חדש"

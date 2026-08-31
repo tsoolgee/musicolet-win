@@ -444,11 +444,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(credit)
 
         dim = self.theme.c("text_dim")
-        self.forum_button = IconButton("lyrics", T.forum_tip, 20, dim)
-        self.forum_button.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(T.forum_url))
-        )
-        layout.addWidget(self.forum_button)
         self.refresh_button = IconButton("refresh", T.tip_rescan, 20, dim)
         self.refresh_button.clicked.connect(lambda: self.start_scan(False))
         self.eq_button = IconButton("equalizer", T.tip_equalizer, 20, dim)
@@ -645,8 +640,6 @@ class MainWindow(QMainWindow):
         act(menu, T.m_settings, "settings", self.open_settings)
         act(menu, T.m_update, "refresh", lambda: self.check_updates(False))
         act(menu, T.m_help, "info", self._show_gesture_help)
-        act(menu, T.forum_label, "lyrics",
-            lambda: QDesktopServices.openUrl(QUrl(T.forum_url)))
         act(menu, T.m_about, "info", self._show_about)
         menu.addSeparator()
         act(menu, T.m_hide_tray, "minimize", self.hide)
@@ -781,6 +774,8 @@ class MainWindow(QMainWindow):
         if self.stack.currentIndex() != PAGE_BROWSE:
             return
         if self.layoutDirection() != Qt.LayoutDirection.RightToLeft:
+            direction = -direction
+        if settings["invert_page_drag"]:
             direction = -direction
         index = self.tabs.currentIndex() + direction
         if 0 <= index < self.tabs.count():

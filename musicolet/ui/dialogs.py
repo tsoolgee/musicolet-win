@@ -726,6 +726,13 @@ class SettingsDialog(QDialog):
         )
         form.addRow(T.s_art_tap, self.art_tap)
 
+        self.invert_page = QCheckBox(T.s_invert_page_drag)
+        self.invert_page.setChecked(bool(settings["invert_page_drag"]))
+        self.invert_page.toggled.connect(
+            lambda v: (settings.set("invert_page_drag", v), settings.save())
+        )
+        form.addRow("", self.invert_page)
+
         gestures = QLabel(T.gestures_help)
         gestures.setObjectName("Subtle")
         gestures.setWordWrap(True)
@@ -826,13 +833,7 @@ class SettingsDialog(QDialog):
         site.setCursor(Qt.CursorShape.PointingHandCursor)
         site.setToolTip(T.author_tip)
         site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(T.author_url)))
-        forum = QPushButton(T.forum_label)
-        forum.setIcon(icons.icon("lyrics", settings["accent"], 16))
-        forum.setCursor(Qt.CursorShape.PointingHandCursor)
-        forum.setToolTip(T.forum_tip)
-        forum.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(T.forum_url)))
         links.addWidget(site)
-        links.addWidget(forum)
         links.addStretch(1)
         titles.addLayout(links)
         titles.addStretch(1)

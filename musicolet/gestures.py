@@ -29,7 +29,8 @@ FLICK_INTERVAL = 15          # ms between inertia steps
 FLICK_FRICTION = 0.93        # how fast a flick dies down
 FLICK_MIN = 12               # px/s below which the flick stops
 
-IDLE, PRESSED, HELD, SCROLLING, SWIPING, REORDERING, PAGING = range(7)
+(IDLE, PRESSED, HELD, SCROLLING, HSCROLLING, SWIPING, REORDERING,
+ PAGING) = range(8)
 
 # A finger has no left and no right: either button starts a gesture.
 FINGER = Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton
@@ -114,8 +115,15 @@ class TouchEmulator(QObject):
     def _bar(self) -> Any:
         return self.view.verticalScrollBar()
 
+    def _hbar(self) -> Any:
+        return self.view.horizontalScrollBar()
+
     def _can_scroll(self) -> bool:
         bar = self._bar()
+        return self.scroll_enabled and bar is not None and bar.maximum() > 0
+
+    def _can_scroll_sideways(self) -> bool:
+        bar = self._hbar()
         return self.scroll_enabled and bar is not None and bar.maximum() > 0
 
     def stop_flick(self) -> None:
@@ -236,6 +244,10 @@ class TouchEmulator(QObject):
                     self._state = REORDERING
                 elif abs(dy) >= abs(dx):
                     self._state = SCROLLING if self._can_scroll() else HELD
+                elif self._can_scroll_sideways():
+                    # Content that genuinely runs off the side scrolls under
+                    # the finger; only a view with nowhere to go turns a page.
+                    self._state = HSCROLLING
                 elif self.swipe_enabled and self._row >= 0:
                     self._state = SWIPING
                 elif self.page_enabled:
@@ -246,6 +258,14 @@ class TouchEmulator(QObject):
             if self._state == SCROLLING:
                 self._scroll_by(pos.y() - self._last_pos.y())
                 self._velocity.add(pos.y())
+            elif self._state == HSCROLLING:
+                bar = self._hbar()
+                if bar is not None:
+                    step = pos.x() - self._last_pos.x()
+                    # A right-to-left view counts its scroll the other way.
+                    if self.view.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+                        step = -step
+                    bar.setValue(bar.value() - step)
             elif self._state == SWIPING:
                 self._set_swipe(dx)
             elif self._state == REORDERING:
@@ -282,10 +302,8 @@ class TouchEmulator(QObject):
             # opened the menu; never let Qt add its own on top.
             return True
 
-        if kind == QEvent.Type.Leave and self._state != IDLE:
-            self._reset()
-            return False
-
+        # A Leave must not abort anything: a real press grabs the mouse, so the
+        # finger stays down even when the pointer slides off the widget.
         return False
 
 

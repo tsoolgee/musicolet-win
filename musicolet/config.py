@@ -10,9 +10,77 @@ from typing import Any
 from . import APP_ID
 
 
-def _base_dir() -> Path:
+def _app_dir() -> Path:
+    """Where the program itself lives."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def _hide(path: Path) -> None:
+    """Mark a folder hidden, the way a portable app's data folder should be."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        FILE_ATTRIBUTE_HIDDEN = 0x02
+        ctypes.windll.kernel32.SetFileAttributesW(str(path), FILE_ATTRIBUTE_HIDDEN)
+    except Exception:
+        pass
+
+
+def _writable(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".write-test"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _roaming_dir() -> Path:
     root = os.environ.get("APPDATA") or os.path.expanduser("~")
     return Path(root) / APP_ID
+
+
+def _base_dir() -> Path:
+    """Portable first: a hidden DATA folder beside the executable.
+
+    Falls back to %APPDATA% only when that folder cannot be written - an
+    install under Program Files, or a read-only stick.
+    """
+    portable = _app_dir() / "DATA"
+    if _writable(portable):
+        _hide(portable)
+        _migrate_into(portable)
+        return portable
+    return _roaming_dir()
+
+
+def _migrate_into(target: Path) -> None:
+    """Carry an older roaming library across on the first portable run."""
+    source = _roaming_dir()
+    if source == target or not source.is_dir():
+        return
+    if (target / "library.db").exists() or (target / "settings.json").exists():
+        return                      # the portable folder is already in use
+    import shutil
+    for name in ("library.db", "library.db-wal", "library.db-shm",
+                 "settings.json"):
+        item = source / name
+        if item.is_file():
+            try:
+                shutil.copy2(item, target / name)
+            except OSError:
+                pass
+    art = source / "artcache"
+    if art.is_dir() and not (target / "artcache").exists():
+        try:
+            shutil.copytree(art, target / "artcache")
+        except OSError:
+            pass
 
 
 DATA_DIR = _base_dir()
@@ -67,6 +135,8 @@ DEFAULTS: dict[str, Any] = {
     "gapless": True,
     "show_lyrics": True,
     "auto_update": True,
+    "invert_page_drag": False,   # flip which way a sideways drag turns
+
     "art_tap_action": "ask",   # ask | none | playpause | next | previous | lyrics | queue | info
     "window_geometry": "",
     "bookmark_threshold": 600,     # files longer than this remember their position

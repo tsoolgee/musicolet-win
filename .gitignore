@@ -1,6 +1,7 @@
 build/
 dist/
 spec/
+DATA/
 __pycache__/
 *.pyc
 *.spec
