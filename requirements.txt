@@ -1,0 +1,4 @@
+PySide6>=6.5
+mutagen>=1.45
+# Optional: adds the 10-band equalizer (also needs VLC installed on the system)
+# python-vlc>=3.0
