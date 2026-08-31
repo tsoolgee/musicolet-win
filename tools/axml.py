@@ -57,6 +57,26 @@ SYSTEM_ATTRS = {
 }
 
 
+DIMENSION_UNITS = ("px", "dp", "sp", "pt", "in", "mm")
+FRACTION_UNITS = ("%", "%p")
+RADIX_SHIFT = (0.0, 7.0, 15.0, 23.0)
+
+
+def format_complex(value: int, data_type: int) -> str:
+    """Android packs dimensions as mantissa + radix + unit in one word."""
+    mantissa = value >> 8
+    radix = (value >> 4) & 0x3
+    unit = value & 0xF
+    number = float(mantissa) / (1 << int(RADIX_SHIFT[radix])) if radix else float(mantissa)
+    if data_type == TYPE_FRACTION:
+        number *= 100.0
+        suffix = FRACTION_UNITS[unit] if unit < len(FRACTION_UNITS) else "?"
+    else:
+        suffix = DIMENSION_UNITS[unit] if unit < len(DIMENSION_UNITS) else "?"
+    text = f"{number:.3f}".rstrip("0").rstrip(".")
+    return text + suffix
+
+
 def _u16(data: bytes, off: int) -> int:
     return struct.unpack_from("<H", data, off)[0]
 
@@ -221,6 +241,8 @@ class BinaryXml:
             return f"@0x{value:08x}"
         if data_type == TYPE_ATTRIBUTE:
             return f"?0x{value:08x}"
+        if data_type in (TYPE_DIMENSION, TYPE_FRACTION):
+            return format_complex(value, data_type)
         if data_type == TYPE_INT_BOOLEAN:
             return bool(value)
         if data_type in (TYPE_INT_DEC, TYPE_INT_HEX):
@@ -310,7 +332,9 @@ class Arsc:
             res_id = (package_id << 24) | (type_id << 16) | i
 
             value: Any = None
-            if not (flags & 0x0001):          # not a complex/bag entry
+            if flags & 0x0001:                # a bag: a style, an array, an attr
+                value = self._bag(data, at, entry_size, global_pool)
+            else:
                 value_at = at + entry_size
                 if value_at + 8 <= len(data):
                     data_type = data[value_at + 3]
@@ -319,6 +343,8 @@ class Arsc:
                         value = global_pool.get(raw)
                     elif data_type == TYPE_REFERENCE:
                         value = f"@0x{raw:08x}"
+                    elif data_type in (TYPE_DIMENSION, TYPE_FRACTION):
+                        value = format_complex(raw, data_type)
                     else:
                         value = raw
 
@@ -328,6 +354,36 @@ class Arsc:
             record["values"][language or "default"] = value
             if name:
                 self.by_name[f"{type_name}/{name}"] = res_id
+
+    def _bag(self, data: bytes, at: int, entry_size: int,
+             global_pool: StringPool | None) -> dict[str, Any]:
+        """Read a bag entry: parent style plus its attribute/value pairs."""
+        out: dict[str, Any] = {}
+        try:
+            parent = _u32(data, at + 8)
+            count = _u32(data, at + 12)
+        except struct.error:
+            return out
+        if parent:
+            out["__parent__"] = f"@0x{parent:08x}"
+        item = at + entry_size
+        for _ in range(min(count, 128)):
+            if item + 12 > len(data):
+                break
+            name = _u32(data, item)
+            data_type = data[item + 7]
+            raw = _u32(data, item + 8)
+            if data_type == TYPE_STRING and global_pool is not None:
+                value: Any = global_pool.get(raw)
+            elif data_type == TYPE_REFERENCE:
+                value = f"@0x{raw:08x}"
+            elif data_type in (TYPE_DIMENSION, TYPE_FRACTION):
+                value = format_complex(raw, data_type)
+            else:
+                value = raw
+            out[f"0x{name:08x}"] = value
+            item += 12
+        return out
 
     def lookup(self, res_id: int) -> dict[str, Any] | None:
         return self.entries.get(res_id)

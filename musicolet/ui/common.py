@@ -28,7 +28,7 @@ from ..tags import art_path
 # ---------------------------------------------------------------------------
 # Album art
 
-_ART_CACHE: dict[tuple[str, int, int], QPixmap] = {}
+_ART_CACHE: dict[tuple[str, int, int, int], QPixmap] = {}
 _PLACEHOLDER_COLORS = [
     ("#5b6b8c", "#39435a"), ("#8c5b6b", "#5a3943"), ("#5b8c6b", "#395a43"),
     ("#8c7f5b", "#5a5139"), ("#6b5b8c", "#43395a"), ("#5b8c8c", "#395a5a"),
@@ -36,49 +36,68 @@ _PLACEHOLDER_COLORS = [
 ]
 
 
-def rounded(pm: QPixmap, size: int, radius: int) -> QPixmap:
-    """Scale-crop to a square and round the corners."""
-    scaled = pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+def _corner_path(width: float, height: float, radius: float,
+                 top_only: bool = False) -> QPainterPath:
+    """A rounded rectangle, optionally rounded along the top edge only."""
+    path = QPainterPath()
+    if not top_only:
+        path.addRoundedRect(QRectF(0, 0, width, height), radius, radius)
+        return path
+    r = min(radius, width / 2, height / 2)
+    path.moveTo(0, height)
+    path.lineTo(0, r)
+    path.quadTo(0, 0, r, 0)
+    path.lineTo(width - r, 0)
+    path.quadTo(width, 0, width, r)
+    path.lineTo(width, height)
+    path.closeSubpath()
+    return path
+
+
+def rounded(pm: QPixmap, size: int, radius: int, top_only: bool = False,
+            height: int | None = None) -> QPixmap:
+    """Scale-crop to a box and round the corners."""
+    height = height or size
+    scaled = pm.scaled(size, height, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                        Qt.TransformationMode.SmoothTransformation)
     x = max(0, (scaled.width() - size) // 2)
-    y = max(0, (scaled.height() - size) // 2)
-    scaled = scaled.copy(x, y, size, size)
-    out = QPixmap(size, size)
+    y = max(0, (scaled.height() - height) // 2)
+    scaled = scaled.copy(x, y, size, height)
+    out = QPixmap(size, height)
     out.fill(Qt.GlobalColor.transparent)
     p = QPainter(out)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    path = QPainterPath()
-    path.addRoundedRect(QRectF(0, 0, size, size), radius, radius)
-    p.setClipPath(path)
+    p.setClipPath(_corner_path(size, height, radius, top_only))
     p.drawPixmap(0, 0, scaled)
     p.end()
     return out
 
 
-def placeholder_art(seed: str, size: int, radius: int) -> QPixmap:
+def placeholder_art(seed: str, size: int, radius: int, top_only: bool = False,
+                    height: int | None = None) -> QPixmap:
+    height = height or size
     digest = hashlib.md5(seed.encode("utf-8", "ignore")).digest()
     top, bottom = _PLACEHOLDER_COLORS[digest[0] % len(_PLACEHOLDER_COLORS)]
-    pm = QPixmap(size, size)
+    pm = QPixmap(size, height)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    grad = QLinearGradient(0, 0, size, size)
+    grad = QLinearGradient(0, 0, size, height)
     grad.setColorAt(0, QColor(top))
     grad.setColorAt(1, QColor(bottom))
-    path = QPainterPath()
-    path.addRoundedRect(QRectF(0, 0, size, size), radius, radius)
-    p.fillPath(path, QBrush(grad))
-    inner = int(size * 0.5)
+    p.fillPath(_corner_path(size, height, radius, top_only), QBrush(grad))
+    inner = int(min(size, height) * 0.5)
     note = icons.pixmap("song", "#ffffff", inner, 2.0)
-    off = (size - inner) // 2
     p.setOpacity(0.30)
-    p.drawPixmap(off, off, note)
+    p.drawPixmap((size - inner) // 2, (height - inner) // 2, note)
     p.end()
     return pm
 
 
-def art_pixmap(art_key: str, size: int, radius: int = 6, seed: str = "") -> QPixmap:
-    key = (art_key or ("ph:" + seed), size, radius)
+def art_pixmap(art_key: str, size: int, radius: int = 6, seed: str = "",
+               top_only: bool = False, height: int | None = None) -> QPixmap:
+    key = (art_key or ("ph:" + seed), size, radius * 100 + (1 if top_only else 0),
+           height or size)
     cached = _ART_CACHE.get(key)
     if cached is not None:
         return cached
@@ -87,9 +106,9 @@ def art_pixmap(art_key: str, size: int, radius: int = 6, seed: str = "") -> QPix
     if path is not None:
         raw = QPixmap(str(path))
         if not raw.isNull():
-            pm = rounded(raw, size, radius)
+            pm = rounded(raw, size, radius, top_only, height)
     if pm is None:
-        pm = placeholder_art(seed or art_key or "?", size, radius)
+        pm = placeholder_art(seed or art_key or "?", size, radius, top_only, height)
     if len(_ART_CACHE) > 900:
         _ART_CACHE.clear()
     _ART_CACHE[key] = pm
@@ -165,11 +184,19 @@ class SongListModel(QAbstractListModel):
 
 
 class SongDelegate(QStyledItemDelegate):
-    """Musicolet-style row: art, title, artist - album, duration.
+    """A song row, laid out the way layout_item_song lays it out in the APK.
 
-    Also paints the two touch affordances: the sideways swipe and the
-    drop indicator used while a row is dragged to a new position.
+    Leading edge first: the drag handle, whose own description in the APK
+    reads "hold from here and drag up/down to change order", then 50dp of
+    album art, the title at 16sp over a smaller second line, and on the
+    trailing edge the duration and the options button. A row ticked in
+    multi-select shows the tick over the artwork, as it does on Android.
     """
+
+    ART = 50
+    HANDLE = 30
+    MENU = 32
+    GAP = 12
 
     def __init__(self, theme: Any, parent: QWidget | None = None,
                  art: bool = True, numbered: bool = False) -> None:
@@ -177,17 +204,24 @@ class SongDelegate(QStyledItemDelegate):
         self.theme = theme
         self.art = art
         self.numbered = numbered
-        self.row_height = 58
-        self.art_size = 42
+        self.row_height = 64
+        self.art_size = self.ART
         self.swipe_row = -1
         self.swipe_dx = 0
         self.swipe_label = T.swipe_remove
         self.drop_row = -1
         self.handle = False          # queue rows get a drag handle
-        self.handle_width = 36
+        self.handle_width = self.HANDLE
+        self.menu_width = self.MENU
 
     def sizeHint(self, option: Any, index: QModelIndex) -> QSize:  # noqa: N802
         return QSize(320, self.row_height)
+
+    @staticmethod
+    def slot(rect: QRect, offset: int, width: int, rtl: bool) -> QRect:
+        """A sub-rectangle `offset` px in from the leading edge."""
+        x = rect.right() - offset - width + 1 if rtl else rect.left() + offset
+        return QRect(x, rect.top(), width, rect.height())
 
     def paint(self, painter: QPainter, option: Any, index: QModelIndex) -> None:  # noqa: N802
         row = index.data(ROW_ROLE)
@@ -198,7 +232,7 @@ class SongDelegate(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        rect = option.rect.adjusted(4, 2, -4, -2)
+        rect = option.rect.adjusted(4, 1, -4, -1)
 
         if index.row() == self.swipe_row and self.swipe_dx:
             self._paint_swipe_backdrop(painter, rect)
@@ -207,6 +241,8 @@ class SongDelegate(QStyledItemDelegate):
         state = option.state
         selected = bool(state & QStyle.StateFlag.State_Selected)
         hovered = bool(state & QStyle.StateFlag.State_MouseOver)
+        ticked = (getattr(model, "selection_mode", False)
+                  and index.row() in model.selected)
 
         is_playing = False
         if getattr(model, "playing_position", -1) >= 0:
@@ -214,74 +250,65 @@ class SongDelegate(QStyledItemDelegate):
         elif getattr(model, "playing_id", None) is not None:
             is_playing = int(row["id"]) == model.playing_id
 
-        if selected:
+        if ticked or selected:
             self._fill(painter, rect, self.theme.c("selected"))
         elif hovered or (index.row() == self.swipe_row and self.swipe_dx):
             self._fill(painter, rect, self.theme.c("hover") if hovered
                        else self.theme.c("surface2"))
 
-        lead = 8            # distance consumed from the leading edge so far
-        if getattr(model, "selection_mode", False):
-            checked = index.row() in model.selected
-            box = self._slot(rect, lead, 22, rtl)
-            centre_y = rect.top() + rect.height() // 2
-            painter.setBrush(QColor(self.theme.c("accent")) if checked
-                             else Qt.BrushStyle.NoBrush)
-            pen = painter.pen()
-            pen.setColor(QColor(self.theme.c("accent") if checked
-                                else self.theme.c("text_faint")))
-            pen.setWidth(2)
-            painter.setPen(pen)
-            painter.drawEllipse(QPoint(box.left() + 11, centre_y), 10, 10)
-            if checked:
-                painter.drawPixmap(box.left() + 2, centre_y - 9,
-                                   icons.pixmap("check", self.theme.c("on_accent"),
-                                                18, 2.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            lead += 32
+        lead = 4
+        if self.handle:
+            grip = self.slot(rect, lead, self.HANDLE, rtl)
+            painter.drawPixmap(
+                grip.left() + (self.HANDLE - 18) // 2,
+                rect.top() + (rect.height() - 18) // 2,
+                icons.pixmap("list", self.theme.c("text_faint"), 18, 2.0),
+            )
+            lead += self.HANDLE
 
         if self.numbered:
             painter.setPen(QColor(self.theme.c("accent") if is_playing
                                   else self.theme.c("text_faint")))
             painter.setFont(self._font(painter, 9.5))
             painter.drawText(
-                self._slot(rect, lead, 26, rtl),
+                self.slot(rect, lead, 24, rtl),
                 int(Qt.AlignmentFlag.AlignVCenter |
                     (Qt.AlignmentFlag.AlignLeft if rtl else Qt.AlignmentFlag.AlignRight)),
                 str(index.row() + 1),
             )
-            lead += 34
+            lead += 30
 
         if self.art:
-            pm = art_pixmap(row["art_key"], self.art_size, 6,
+            pm = art_pixmap(row["art_key"], self.ART, 6,
                             seed=(row["album"] or row["title"] or ""))
-            art_rect = self._slot(rect, lead, self.art_size, rtl)
-            top = rect.top() + (rect.height() - self.art_size) // 2
+            art_rect = self.slot(rect, lead, self.ART, rtl)
+            top = rect.top() + (rect.height() - self.ART) // 2
             painter.drawPixmap(art_rect.left(), top, pm)
-            if is_playing:
+            if ticked or is_playing:
                 path = QPainterPath()
                 path.addRoundedRect(
-                    QRectF(art_rect.left(), top, self.art_size, self.art_size), 6, 6
-                )
-                painter.fillPath(path, QColor(0, 0, 0, 130))
-                bars = icons.pixmap("equalizer", self.theme.c("accent"), 20, 2.0)
-                painter.drawPixmap(art_rect.left() + (self.art_size - 20) // 2,
-                                   top + (self.art_size - 20) // 2, bars)
-            lead += self.art_size + 12
+                    QRectF(art_rect.left(), top, self.ART, self.ART), 6, 6)
+                painter.fillPath(path, QColor(0, 0, 0, 150))
+                glyph = "check" if ticked else "equalizer"
+                painter.drawPixmap(art_rect.left() + (self.ART - 24) // 2,
+                                   top + (self.ART - 24) // 2,
+                                   icons.pixmap(glyph, self.theme.c("accent"), 24, 2.0))
+            lead += self.ART + self.GAP
 
         duration = format_time(int(row["duration"]) * 1000)
         small = self._font(painter, 9.0)
-        dur_width = QFontMetrics(small).horizontalAdvance(duration) + 14
-        trail = dur_width + (self.handle_width if self.handle else 0)
+        dur_width = QFontMetrics(small).horizontalAdvance(duration) + 12
+        trail = dur_width + self.MENU
         text_width = max(24, rect.width() - lead - trail - 4)
         text_align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft)
 
-        title_font = self._font(painter, 10.5, bold=is_playing)
+        title_font = self._font(painter, 12.0, bold=is_playing)
         painter.setFont(title_font)
-        painter.setPen(QColor(self.theme.c("accent") if is_playing else self.theme.c("text")))
+        painter.setPen(QColor(self.theme.c("accent") if is_playing
+                              else self.theme.c("text")))
         fm = QFontMetrics(title_font)
-        title_rect = self._slot(rect, lead, text_width, rtl)
-        title_rect.setTop(rect.top() + 8)
+        title_rect = self.slot(rect, lead, text_width, rtl)
+        title_rect.setTop(rect.top() + 9)
         title_rect.setHeight(fm.height())
         painter.drawText(title_rect, int(text_align | Qt.AlignmentFlag.AlignVCenter),
                          fm.elidedText(row["title"] or row["filename"],
@@ -292,40 +319,34 @@ class SongDelegate(QStyledItemDelegate):
         fm2 = QFontMetrics(small)
         parts = [p for p in (row["artist"], row["album"]) if p]
         subtitle = "  ·  ".join(parts) or os.path.basename(row["folder"])
-        sub_rect = self._slot(rect, lead, text_width, rtl)
-        sub_rect.setTop(rect.top() + 8 + fm.height() + 1)
+        sub_rect = self.slot(rect, lead, text_width, rtl)
+        sub_rect.setTop(rect.top() + 9 + fm.height())
         sub_rect.setHeight(fm2.height())
         painter.drawText(sub_rect, int(text_align | Qt.AlignmentFlag.AlignVCenter),
-                         fm2.elidedText(subtitle, Qt.TextElideMode.ElideRight, text_width))
+                         fm2.elidedText(subtitle, Qt.TextElideMode.ElideRight,
+                                        text_width))
 
         painter.setPen(QColor(self.theme.c("text_faint")))
-        dur_rect = self._slot(rect, rect.width() - trail, dur_width, rtl)
+        dur_rect = self.slot(rect, rect.width() - trail, dur_width, rtl)
         painter.drawText(
             dur_rect,
             int(Qt.AlignmentFlag.AlignVCenter |
                 (Qt.AlignmentFlag.AlignLeft if rtl else Qt.AlignmentFlag.AlignRight)),
             duration,
         )
-        if self.handle:
-            grip = self._slot(rect, rect.width() - self.handle_width,
-                              self.handle_width, rtl)
-            painter.drawPixmap(
-                grip.left() + (self.handle_width - 18) // 2,
-                rect.top() + (rect.height() - 18) // 2,
-                icons.pixmap("list", self.theme.c("text_faint"), 18, 2.0),
-            )
+
+        menu_rect = self.slot(rect, rect.width() - self.MENU, self.MENU, rtl)
+        painter.drawPixmap(
+            menu_rect.left() + (self.MENU - 18) // 2,
+            rect.top() + (rect.height() - 18) // 2,
+            icons.pixmap("more", self.theme.c("text_faint"), 18, 2.0),
+        )
         painter.restore()
 
         if self.drop_row >= 0:
             self._paint_drop_line(painter, option, index)
 
     # -- painting helpers ---------------------------------------------------
-    @staticmethod
-    def _slot(rect: QRect, offset: int, width: int, rtl: bool) -> QRect:
-        """A sub-rectangle `offset` px in from the leading edge."""
-        x = rect.right() - offset - width + 1 if rtl else rect.left() + offset
-        return QRect(x, rect.top(), width, rect.height())
-
     def _paint_swipe_backdrop(self, painter: QPainter, rect: QRect) -> None:
         strength = min(1.0, abs(self.swipe_dx) / 96.0)
         colour = QColor("#c2372f")
@@ -429,14 +450,25 @@ class SongListView(QListView):
             self.toggle_row(index.row())
 
     def on_handle(self, pos: QPoint) -> bool:
-        """True when a press landed on a row's drag handle."""
+        """True when a press landed on a row-s drag handle, on the leading edge."""
         if not self.delegate.handle:
             return False
         index = self.indexAt(pos)
         if not index.isValid():
             return False
         rect = self.visualRect(index)
-        width = self.delegate.handle_width + 8
+        width = self.delegate.handle_width + 6
+        if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+            return pos.x() >= rect.right() - width
+        return pos.x() <= rect.left() + width
+
+    def on_menu_button(self, pos: QPoint) -> bool:
+        """True when a press landed on the row-s options button."""
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return False
+        rect = self.visualRect(index)
+        width = self.delegate.menu_width + 6
         if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
             return pos.x() <= rect.left() + width
         return pos.x() >= rect.right() - width
@@ -517,6 +549,15 @@ class SongListView(QListView):
         if target >= 0:
             self.scrollTo(model.index(target), QAbstractItemView.ScrollHint.PositionAtCenter)
 
+    def mousePressEvent(self, event: Any) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            if self.on_menu_button(pos) and self.indexAt(pos).isValid():
+                self.setCurrentIndex(self.indexAt(pos))
+                self.contextRequested.emit(pos)
+                return
+        super().mousePressEvent(event)
+
     def keyPressEvent(self, event: Any) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             positions = self.selected_positions()
@@ -564,6 +605,18 @@ class GroupModel(QAbstractListModel):
 
 
 class GroupDelegate(QStyledItemDelegate):
+    """A card, the way Musicolet draws an album.
+
+    The measurements come from the APK's own `layout_item_grid_with_thumbnail`:
+    a card holding an image flush to its top edge with only the top corners
+    rounded (8dp), then the title and a smaller subtitle inside the card.
+    """
+
+    CARD_MARGIN = 5
+    CARD_RADIUS = 10
+    ART_RADIUS = 8
+    TEXT_PAD = 7
+
     def __init__(self, theme: Any, parent: QWidget | None = None,
                  tile: int = 168, circular: bool = False) -> None:
         super().__init__(parent)
@@ -571,8 +624,11 @@ class GroupDelegate(QStyledItemDelegate):
         self.tile = tile
         self.circular = circular
 
+    def _art_size(self) -> int:
+        return self.tile - 2 * self.CARD_MARGIN
+
     def sizeHint(self, option: Any, index: QModelIndex) -> QSize:  # noqa: N802
-        return QSize(self.tile, self.tile + 52)
+        return QSize(self.tile, self._art_size() + 2 * self.CARD_MARGIN + 46)
 
     def paint(self, painter: QPainter, option: Any, index: QModelIndex) -> None:  # noqa: N802
         g: Group = index.data(GROUP_ROLE)
@@ -580,41 +636,67 @@ class GroupDelegate(QStyledItemDelegate):
             return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = option.rect.adjusted(6, 6, -6, -6)
+
+        rect = option.rect.adjusted(self.CARD_MARGIN, self.CARD_MARGIN,
+                                    -self.CARD_MARGIN, -self.CARD_MARGIN)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        if selected or hovered:
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(rect), 11, 11)
-            painter.fillPath(path, QColor(self.theme.c("selected" if selected else "hover")))
+        rtl = option.direction == Qt.LayoutDirection.RightToLeft
 
-        art_size = rect.width() - 16
-        radius = art_size // 2 if self.circular else 9
-        pm = art_pixmap(g.art_key, art_size, radius, seed=g.name)
-        painter.drawPixmap(rect.left() + 8, rect.top() + 8, pm)
+        card = QPainterPath()
+        card.addRoundedRect(QRectF(rect), self.CARD_RADIUS, self.CARD_RADIUS)
+        if selected:
+            painter.fillPath(card, QColor(self.theme.c("selected")))
+        elif hovered:
+            painter.fillPath(card, QColor(self.theme.c("surface3")))
+        else:
+            painter.fillPath(card, QColor(self.theme.c("surface")))
+        painter.setPen(QColor(self.theme.c("border")))
+        painter.drawPath(card)
 
-        text_top = rect.top() + 8 + art_size + 8
+        art = rect.width()
+        if self.circular:
+            # Artists keep the round portrait Musicolet gives them.
+            inset = 8
+            size = art - 2 * inset
+            pm = art_pixmap(g.art_key, size, size // 2, seed=g.name)
+            painter.drawPixmap(rect.left() + inset, rect.top() + inset, pm)
+            text_top = rect.top() + inset + size + 6
+        else:
+            pm = art_pixmap(g.art_key, art, self.ART_RADIUS, seed=g.name,
+                            top_only=True)
+            painter.drawPixmap(rect.left(), rect.top(), pm)
+            text_top = rect.top() + art + 5
+
+        align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft)
+        if self.circular:
+            align = Qt.AlignmentFlag.AlignHCenter
+        width = rect.width() - 2 * self.TEXT_PAD
+
         name_font = QFont(painter.font())
         name_font.setPointSizeF(10.0)
         name_font.setBold(True)
         painter.setFont(name_font)
         painter.setPen(QColor(self.theme.c("text")))
         fm = QFontMetrics(name_font)
-        name_rect = QRect(rect.left() + 8, text_top, rect.width() - 16, fm.height())
-        painter.drawText(name_rect, int(Qt.AlignmentFlag.AlignHCenter),
-                         fm.elidedText(g.name, Qt.TextElideMode.ElideRight, name_rect.width()))
+        painter.drawText(
+            QRect(rect.left() + self.TEXT_PAD, text_top, width, fm.height()),
+            int(align),
+            fm.elidedText(g.name, Qt.TextElideMode.ElideRight, width),
+        )
 
         sub_font = QFont(painter.font())
-        sub_font.setPointSizeF(8.8)
+        sub_font.setPointSizeF(8.6)
         sub_font.setBold(False)
         painter.setFont(sub_font)
         painter.setPen(QColor(self.theme.c("text_dim")))
         fm2 = QFontMetrics(sub_font)
-        sub_rect = QRect(rect.left() + 8, text_top + fm.height() + 1,
-                         rect.width() - 16, fm2.height())
-        painter.drawText(sub_rect, int(Qt.AlignmentFlag.AlignHCenter),
-                         fm2.elidedText(g.subtitle, Qt.TextElideMode.ElideRight,
-                                        sub_rect.width()))
+        painter.drawText(
+            QRect(rect.left() + self.TEXT_PAD, text_top + fm.height(), width,
+                  fm2.height()),
+            int(align),
+            fm2.elidedText(g.subtitle, Qt.TextElideMode.ElideRight, width),
+        )
         painter.restore()
 
 
@@ -627,12 +709,13 @@ class GroupGrid(QListView):
         super().__init__(parent)
         self.group_model = GroupModel()
         self.setModel(self.group_model)
-        self.setItemDelegate(GroupDelegate(theme, self, tile, circular))
+        self.delegate = GroupDelegate(theme, self, tile, circular)
+        self.setItemDelegate(self.delegate)
         self.setViewMode(QListView.ViewMode.IconMode)
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setMovement(QListView.Movement.Static)
         self.setUniformItemSizes(True)
-        self.setSpacing(2)
+        self.setSpacing(0)
         self.setMouseTracking(True)
         self.setWordWrap(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)

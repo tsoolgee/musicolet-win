@@ -95,6 +95,10 @@ class TouchEmulator(QObject):
         # which is how a list reorders under a finger.
         self.handle_test: Any = getattr(view, "on_handle", None)
         self._on_handle = False
+        # Rows can also offer an options button; tapping it is the same thing
+        # as holding the row, so it goes straight to the action menu.
+        self.menu_test: Any = getattr(view, "on_menu_button", None)
+        self._on_menu = False
 
         view.viewport().installEventFilter(self)
         # We drive the menu ourselves, so Qt must not pop its own.
@@ -137,6 +141,7 @@ class TouchEmulator(QObject):
         self._row = -1
         self._target = -1
         self._on_handle = False
+        self._on_menu = False
         delegate = self.view.itemDelegate()
         if repaint and delegate is not None:
             if hasattr(delegate, "swipe_row"):
@@ -226,6 +231,10 @@ class TouchEmulator(QObject):
                 and self.handle_test is not None
                 and self.handle_test(self._press_pos)
             )
+            self._on_menu = bool(
+                self._row >= 0 and self.menu_test is not None
+                and self.menu_test(self._press_pos)
+            )
             if not self._on_handle:
                 self._timer.start()
             return True
@@ -279,13 +288,18 @@ class TouchEmulator(QObject):
             if not (event.button() & FINGER):
                 return False
             state, row, target = self._state, self._row, self._target
+            on_menu = self._on_menu
             released = event.position().toPoint()
             dx = released.x() - self._press_pos.x()
             index = self._index()
+            global_pos = event.globalPosition().toPoint()
             self._reset()
 
             if state == PRESSED and index.isValid():
-                self.tapped.emit(index)
+                if on_menu:
+                    self.longPressed.emit(index, global_pos)
+                else:
+                    self.tapped.emit(index)
             elif state == SCROLLING:
                 self._start_flick()
             elif state == SWIPING and abs(dx) >= SWIPE_COMMIT and index.isValid():
