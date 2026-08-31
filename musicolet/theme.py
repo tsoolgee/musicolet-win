@@ -265,4 +265,11 @@ QStatusBar::item {{ border: none; }}
 }}
 #Card {{ background: {surface}; border: 1px solid {border}; border-radius: 11px; }}
 #Empty {{ color: {text_faint}; font-size: 11pt; }}
+#UpdateBanner {{
+    background: {accent_soft};
+    border-bottom: 1px solid {accent};
+}}
+#UpdateBanner QLabel {{ color: {text}; font-weight: 600; }}
+#Credit {{ color: {accent}; font-weight: 600; }}
+#Credit:hover {{ color: {text}; }}
 """

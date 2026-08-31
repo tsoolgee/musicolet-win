@@ -12,8 +12,9 @@ from PySide6.QtGui import (QAction, QCloseEvent, QDesktopServices, QIcon,
                            QKeySequence, QShortcut)
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QProgressBar, QStackedWidget, QSystemTrayIcon,
-                               QTabWidget, QToolButton, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QStackedWidget,
+                               QSystemTrayIcon, QTabWidget, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from .. import backup as backup_mod
 from .. import icons
@@ -54,6 +55,62 @@ class UpdateCheck(QThread):
             self.done.emit(updater.fetch_latest(), "")
         except Exception as exc:
             self.done.emit(None, str(exc))
+
+
+class UpdateBanner(QWidget):
+    """A strip under the top bar: impossible to miss, easy to dismiss."""
+
+    installRequested = Signal()
+    dismissed = Signal()
+
+    def __init__(self, host: Any, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("UpdateBanner")
+        self.theme = host.theme
+        self.release: Any = None
+        self.hide()
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 8, 14, 8)
+        layout.setSpacing(10)
+
+        icon = QLabel()
+        icon.setPixmap(icons.pixmap("new", self.theme.c("accent"), 20, 2.0))
+        layout.addWidget(icon)
+
+        self.label = QLabel("")
+        self.label.setWordWrap(True)
+        layout.addWidget(self.label, 1)
+
+        self.notes_button = QPushButton(T.update_banner_notes)
+        self.notes_button.setProperty("flat", "true")
+        self.notes_button.clicked.connect(self._open_page)
+        layout.addWidget(self.notes_button)
+
+        self.install_button = QPushButton(T.update_banner_button)
+        self.install_button.setProperty("accent", "true")
+        self.install_button.setIcon(icons.icon("save", self.theme.c("on_accent"), 18))
+        self.install_button.clicked.connect(self.installRequested)
+        layout.addWidget(self.install_button)
+
+        self.dismiss_button = QPushButton(T.update_banner_dismiss)
+        self.dismiss_button.setProperty("flat", "true")
+        self.dismiss_button.clicked.connect(self._dismiss)
+        layout.addWidget(self.dismiss_button)
+
+    def show_release(self, release: Any) -> None:
+        self.release = release
+        self.label.setText(T.update_banner.format(
+            v=release.version, c=updater.__version__))
+        self.show()
+
+    def _open_page(self) -> None:
+        if self.release is not None:
+            QDesktopServices.openUrl(QUrl(self.release.url))
+
+    def _dismiss(self) -> None:
+        self.hide()
+        self.dismissed.emit()
 
 
 class PlayerBar(QWidget):
@@ -268,6 +325,9 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._build_top_bar())
+        self.update_banner = UpdateBanner(self)
+        self.update_banner.installRequested.connect(self._install_update)
+        layout.addWidget(self.update_banner)
 
         self.stack = QStackedWidget()
         self.tabs = self._build_tabs()
@@ -338,18 +398,32 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.scan_label)
         layout.addWidget(self.scan_progress)
 
+        from .. import __version__
+        self.version_chip = QPushButton(f"{T.beta_label} {__version__}")
+        self.version_chip.setObjectName("Chip")
+        self.version_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.version_chip.setToolTip(T.beta_tip.format(v=__version__))
+        self.version_chip.clicked.connect(lambda: self.check_updates(False))
+        layout.addWidget(self.version_chip)
+
         credit = QLabel(
-            f'<a href="{T.author_url}" style="color:{self.theme.c("text_faint")};'
-            f'text-decoration:none;">{T.author}</a>'
+            f'<a href="{T.author_url}" style="color:{self.theme.c("accent")};">'
+            f'{T.author_credit}</a>'
         )
+        credit.setObjectName("Credit")
         credit.setTextFormat(Qt.TextFormat.RichText)
-        credit.setToolTip(T.author_url)
+        credit.setToolTip(T.author_tip)
         credit.setOpenExternalLinks(False)
         credit.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
         credit.setCursor(Qt.CursorShape.PointingHandCursor)
         layout.addWidget(credit)
 
         dim = self.theme.c("text_dim")
+        self.forum_button = IconButton("lyrics", T.forum_tip, 20, dim)
+        self.forum_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(T.forum_url))
+        )
+        layout.addWidget(self.forum_button)
         self.refresh_button = IconButton("refresh", T.tip_rescan, 20, dim)
         self.refresh_button.clicked.connect(lambda: self.start_scan(False))
         self.eq_button = IconButton("equalizer", T.tip_equalizer, 20, dim)
@@ -546,6 +620,8 @@ class MainWindow(QMainWindow):
         act(menu, T.m_settings, "settings", self.open_settings)
         act(menu, T.m_update, "refresh", lambda: self.check_updates(False))
         act(menu, T.m_help, "info", self._show_gesture_help)
+        act(menu, T.forum_label, "lyrics",
+            lambda: QDesktopServices.openUrl(QUrl(T.forum_url)))
         act(menu, T.m_about, "info", self._show_about)
         menu.addSeparator()
         act(menu, T.m_hide_tray, "minimize", self.hide)
@@ -607,11 +683,18 @@ class MainWindow(QMainWindow):
                     self, T.update_title,
                     T.update_none.format(v=updater.__version__))
             return
+        self.update_banner.show_release(release)
         if silent:
-            self.toast(T.update_available_toast.format(v=release.version))
+            return
+        self._install_update()
+
+    def _install_update(self) -> None:
+        release = self.update_banner.release
+        if release is None:
             return
         dialog = UpdateDialog(release, self)
         if dialog.exec() == UpdateDialog.DialogCode.Accepted and dialog.downloaded:
+            self.toast(T.update_ready)
             updater.apply_update(dialog.downloaded)
             self.quit_app()
 
