@@ -67,14 +67,29 @@ def _migrate_into(target: Path) -> None:
     if (target / "library.db").exists() or (target / "settings.json").exists():
         return                      # the portable folder is already in use
     import shutil
-    for name in ("library.db", "library.db-wal", "library.db-shm",
-                 "settings.json"):
-        item = source / name
-        if item.is_file():
+    # A live database is a database plus a write-ahead log, and copying the
+    # two as plain files can catch them out of step. Let SQLite make the copy.
+    old_db = source / "library.db"
+    if old_db.is_file():
+        try:
+            import sqlite3
+            src = sqlite3.connect(str(old_db))
+            dst = sqlite3.connect(str(target / "library.db"))
+            with dst:
+                src.backup(dst)
+            dst.close()
+            src.close()
+        except Exception:
             try:
-                shutil.copy2(item, target / name)
+                shutil.copy2(old_db, target / "library.db")
             except OSError:
                 pass
+    settings_file = source / "settings.json"
+    if settings_file.is_file():
+        try:
+            shutil.copy2(settings_file, target / "settings.json")
+        except OSError:
+            pass
     art = source / "artcache"
     if art.is_dir() and not (target / "artcache").exists():
         try:

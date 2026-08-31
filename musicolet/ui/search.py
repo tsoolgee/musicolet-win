@@ -35,7 +35,7 @@ class SearchPage(QWidget):
         self.groups.setMaximumHeight(0)
         self.groups.setIconSize(icons.size_hint(32))
         self.groups.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.groups.itemClicked.connect(self._open_group)
+        self.groups.itemDoubleClicked.connect(self._open_group)
         layout.addWidget(self.groups)
 
         self.songs = SongListView(self.theme)

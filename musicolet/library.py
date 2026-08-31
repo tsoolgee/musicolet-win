@@ -297,16 +297,35 @@ def genre_songs(genre: str) -> list[sqlite3.Row]:
     )
 
 
+def folder_prefix(folder: str) -> str:
+    """The path a child folder of `folder` must start with.
+
+    A drive root already ends in a separator; appending another one produces
+    a prefix that matches nothing, which is how a whole drive full of music
+    can show up as an empty folder.
+    """
+    folder = os.path.normpath(folder)
+    return folder if folder.endswith(os.sep) else folder + os.sep
+
+
 def folder_songs(folder: str, recursive: bool = False) -> list[sqlite3.Row]:
+    """Songs in a folder.
+
+    Paths are compared case-insensitively and with a normalised separator:
+    what the scanner walked and what the settings hold can differ in both,
+    and a mismatch would quietly show an empty folder.
+    """
+    folder = os.path.normpath(folder)
     if recursive:
         return db.query(
             "SELECT " + SONG_COLUMNS + " FROM songs "
-            "WHERE folder = ? OR folder LIKE ? ESCAPE '\\' "
+            "WHERE folder = ? COLLATE NOCASE "
+            "OR folder LIKE ? ESCAPE '\\' COLLATE NOCASE "
             "ORDER BY folder COLLATE NOCASE, disc, track, filename COLLATE NOCASE",
-            (folder, _like_prefix(folder + os.sep)),
+            (folder, _like_prefix(folder_prefix(folder))),
         )
     return db.query(
-        "SELECT " + SONG_COLUMNS + " FROM songs WHERE folder = ? "
+        "SELECT " + SONG_COLUMNS + " FROM songs WHERE folder = ? COLLATE NOCASE "
         "ORDER BY disc, track, filename COLLATE NOCASE",
         (folder,),
     )

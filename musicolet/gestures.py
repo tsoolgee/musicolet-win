@@ -3,14 +3,15 @@
 Musicolet is a touch app, so on Windows the right button stands in for the
 finger and does everything a finger does on Android:
 
-Both buttons do it: left and right alike behave the way a finger does.
-
     short press            tap - play the song, open the album, follow the link
     press and hold         long-press - the action menu
     hold, then drag        pick the row up and move it
     drag up or down        scroll the list, with a flick that keeps going
     drag sideways on a row swipe it away (only where removal makes sense)
     drag sideways on a page turn to the next page, like a ViewPager
+
+The left button is left alone: it selects, it opens on a double click, it
+drags the way any other Windows list does.
 """
 from __future__ import annotations
 
@@ -32,8 +33,8 @@ FLICK_MIN = 12               # px/s below which the flick stops
 (IDLE, PRESSED, HELD, SCROLLING, HSCROLLING, SWIPING, REORDERING,
  PAGING) = range(8)
 
-# A finger has no left and no right: either button starts a gesture.
-FINGER = Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton
+# The right button is the finger. The left button belongs to Windows.
+FINGER = Qt.MouseButton.RightButton
 
 
 class _Velocity:
@@ -445,6 +446,8 @@ class HoldRepeater(QObject):
         if kind == QEvent.Type.MouseButtonRelease:
             if event.button() in (Qt.MouseButton.LeftButton,
                                   Qt.MouseButton.RightButton):
+                # Either button works here: a transport button that seeks when
+                # you keep it down is ordinary player behaviour, not a gesture.
                 self._delay.stop()
                 self._timer.stop()
                 if self._holding:

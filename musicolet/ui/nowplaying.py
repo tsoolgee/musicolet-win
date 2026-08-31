@@ -81,11 +81,13 @@ class QueueView(SongListView):
 
     def __init__(self, theme: Any, parent: QWidget | None = None) -> None:
         super().__init__(theme, numbered=True, parent=parent)
-        # Reordering is a finger gesture now - hold a row, then drag it - so
-        # Qt's own drag and drop would only fight for the same button.
-        self.setDragEnabled(False)
-        self.setAcceptDrops(False)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
+        # Two ways to reorder, one per button: the left drags a row the way
+        # any Windows list does, the right drags it by its handle.
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.delegate.handle = True
 
     def dragEnterEvent(self, event: Any) -> None:  # noqa: N802

@@ -397,6 +397,9 @@ class SongListView(QListView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._anchor_row = -1
         self.doubleClicked.connect(lambda idx: self.playRequested.emit(idx.row()))
+        # While the contextual bar is up, a left click ticks the row - the same
+        # thing a checkbox column would do in any Windows list.
+        self.clicked.connect(self._left_clicked)
 
     def set_rows(self, rows: Sequence[Any]) -> None:
         self.song_model.set_rows(rows)
@@ -420,6 +423,10 @@ class SongListView(QListView):
         if 0 <= row < self.song_model.rowCount():
             index = self.song_model.index(row)
             self.setCurrentIndex(index)
+
+    def _left_clicked(self, index: QModelIndex) -> None:
+        if self.selection_mode and index.isValid():
+            self.toggle_row(index.row())
 
     def on_handle(self, pos: QPoint) -> bool:
         """True when a press landed on a row's drag handle."""
@@ -654,12 +661,7 @@ class GroupGrid(QListView):
             return self.group_model.groups[row]
         return None
 
-    def mouseReleaseEvent(self, event: Any) -> None:  # noqa: N802
-        super().mouseReleaseEvent(event)
-        if event.button() == Qt.MouseButton.LeftButton:
-            index = self.indexAt(event.pos())
-            if index.isValid():
-                self._open(index)
+
 
 
 # ---------------------------------------------------------------------------

@@ -750,8 +750,9 @@ class FoldersTab(QWidget):
             return
         rows = library.folder_songs(folder, self.recursive)
         subtitle = folder
-        if not rows and not self.recursive:
-            # A folder holding only subfolders still deserves a useful page.
+        if not rows:
+            # A folder holding only subfolders still deserves a useful page,
+            # and so does one whose stored path does not match exactly.
             rows = library.folder_songs(folder, True)
             if rows:
                 subtitle = folder + "   ·   " + T.including_subfolders
@@ -854,8 +855,8 @@ class PlaylistsTab(QWidget):
 
         self.list = QListWidget()
         self.list.setIconSize(icons.size_hint(40))
+        self.list.itemDoubleClicked.connect(self._open_item)
         self.list.itemActivated.connect(self._open_item)
-        self.list.itemClicked.connect(self._open_item)
         bl.addWidget(self.list, 1)
         self.stack.addWidget(browse)
 
