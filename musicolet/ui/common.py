@@ -15,8 +15,9 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QPoint, QRect, QRec
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QLinearGradient,
                            QPainter, QPainterPath, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QFrame, QGraphicsDropShadowEffect,
-                               QLabel, QListView, QSlider, QStyle, QStyledItemDelegate,
-                               QToolButton, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QListView, QSlider, QStyle,
+                               QStyledItemDelegate, QToolButton, QVBoxLayout,
+                               QWidget)
 
 from .. import icons
 from ..library import Group
@@ -115,6 +116,8 @@ class SongListModel(QAbstractListModel):
         self.numbered = numbered
         self.playing_id: int | None = None
         self.playing_position: int = -1     # used by the queue view
+        self.selection_mode = False
+        self.selected: set[int] = set()     # row numbers, not song ids
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self.rows)
@@ -136,7 +139,13 @@ class SongListModel(QAbstractListModel):
     def set_rows(self, rows: Sequence[Any]) -> None:
         self.beginResetModel()
         self.rows = list(rows)
+        self.selected = {r for r in self.selected if r < len(self.rows)}
         self.endResetModel()
+
+    def refresh_rows(self) -> None:
+        if self.rows:
+            self.dataChanged.emit(self.index(0), self.index(len(self.rows) - 1),
+                                  [Qt.ItemDataRole.DisplayRole])
 
     def ids(self) -> list[int]:
         return [int(r["id"]) for r in self.rows]
@@ -174,6 +183,8 @@ class SongDelegate(QStyledItemDelegate):
         self.swipe_dx = 0
         self.swipe_label = T.swipe_remove
         self.drop_row = -1
+        self.handle = False          # queue rows get a drag handle
+        self.handle_width = 36
 
     def sizeHint(self, option: Any, index: QModelIndex) -> QSize:  # noqa: N802
         return QSize(320, self.row_height)
@@ -210,6 +221,25 @@ class SongDelegate(QStyledItemDelegate):
                        else self.theme.c("surface2"))
 
         lead = 8            # distance consumed from the leading edge so far
+        if getattr(model, "selection_mode", False):
+            checked = index.row() in model.selected
+            box = self._slot(rect, lead, 22, rtl)
+            centre_y = rect.top() + rect.height() // 2
+            painter.setBrush(QColor(self.theme.c("accent")) if checked
+                             else Qt.BrushStyle.NoBrush)
+            pen = painter.pen()
+            pen.setColor(QColor(self.theme.c("accent") if checked
+                                else self.theme.c("text_faint")))
+            pen.setWidth(2)
+            painter.setPen(pen)
+            painter.drawEllipse(QPoint(box.left() + 11, centre_y), 10, 10)
+            if checked:
+                painter.drawPixmap(box.left() + 2, centre_y - 9,
+                                   icons.pixmap("check", self.theme.c("on_accent"),
+                                                18, 2.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            lead += 32
+
         if self.numbered:
             painter.setPen(QColor(self.theme.c("accent") if is_playing
                                   else self.theme.c("text_faint")))
@@ -242,7 +272,8 @@ class SongDelegate(QStyledItemDelegate):
         duration = format_time(int(row["duration"]) * 1000)
         small = self._font(painter, 9.0)
         dur_width = QFontMetrics(small).horizontalAdvance(duration) + 14
-        text_width = max(24, rect.width() - lead - dur_width - 4)
+        trail = dur_width + (self.handle_width if self.handle else 0)
+        text_width = max(24, rect.width() - lead - trail - 4)
         text_align = (Qt.AlignmentFlag.AlignRight if rtl else Qt.AlignmentFlag.AlignLeft)
 
         title_font = self._font(painter, 10.5, bold=is_playing)
@@ -268,13 +299,21 @@ class SongDelegate(QStyledItemDelegate):
                          fm2.elidedText(subtitle, Qt.TextElideMode.ElideRight, text_width))
 
         painter.setPen(QColor(self.theme.c("text_faint")))
-        dur_rect = self._slot(rect, rect.width() - dur_width, dur_width, rtl)
+        dur_rect = self._slot(rect, rect.width() - trail, dur_width, rtl)
         painter.drawText(
             dur_rect,
             int(Qt.AlignmentFlag.AlignVCenter |
                 (Qt.AlignmentFlag.AlignLeft if rtl else Qt.AlignmentFlag.AlignRight)),
             duration,
         )
+        if self.handle:
+            grip = self._slot(rect, rect.width() - self.handle_width,
+                              self.handle_width, rtl)
+            painter.drawPixmap(
+                grip.left() + (self.handle_width - 18) // 2,
+                rect.top() + (rect.height() - 18) // 2,
+                icons.pixmap("list", self.theme.c("text_faint"), 18, 2.0),
+            )
         painter.restore()
 
         if self.drop_row >= 0:
@@ -341,6 +380,7 @@ class SongListView(QListView):
 
     playRequested = Signal(int)          # row position
     contextRequested = Signal(QPoint)
+    selectionChanged = Signal(int)       # how many rows are ticked
 
     def __init__(self, theme: Any, numbered: bool = False, art: bool = True,
                  parent: QWidget | None = None) -> None:
@@ -355,6 +395,7 @@ class SongListView(QListView):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.verticalScrollBar().setSingleStep(24)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._anchor_row = -1
         self.doubleClicked.connect(lambda idx: self.playRequested.emit(idx.row()))
 
     def set_rows(self, rows: Sequence[Any]) -> None:
@@ -379,6 +420,82 @@ class SongListView(QListView):
         if 0 <= row < self.song_model.rowCount():
             index = self.song_model.index(row)
             self.setCurrentIndex(index)
+
+    def on_handle(self, pos: QPoint) -> bool:
+        """True when a press landed on a row's drag handle."""
+        if not self.delegate.handle:
+            return False
+        index = self.indexAt(pos)
+        if not index.isValid():
+            return False
+        rect = self.visualRect(index)
+        width = self.delegate.handle_width + 8
+        if self.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+            return pos.x() <= rect.left() + width
+        return pos.x() >= rect.right() - width
+
+    # -- multi-select, the way a long-press starts it on Android -----------
+    @property
+    def selection_mode(self) -> bool:
+        return self.song_model.selection_mode
+
+    def enter_selection(self, row: int = -1) -> None:
+        self.song_model.selection_mode = True
+        self.song_model.selected.clear()
+        if row >= 0:
+            self.song_model.selected.add(row)
+        self._anchor_row = row
+        self.song_model.refresh_rows()
+        self.selectionChanged.emit(len(self.song_model.selected))
+
+    def exit_selection(self) -> None:
+        self.song_model.selection_mode = False
+        self.song_model.selected.clear()
+        self.song_model.refresh_rows()
+        self.selectionChanged.emit(0)
+
+    def toggle_row(self, row: int) -> None:
+        chosen = self.song_model.selected
+        if row in chosen:
+            chosen.discard(row)
+        else:
+            chosen.add(row)
+            self._anchor_row = row
+        self.song_model.refresh_rows()
+        self.selectionChanged.emit(len(chosen))
+
+    def select_all(self) -> None:
+        self.song_model.selected = set(range(len(self.song_model.rows)))
+        self.song_model.refresh_rows()
+        self.selectionChanged.emit(len(self.song_model.selected))
+
+    def clear_selection(self) -> None:
+        self.song_model.selected.clear()
+        self.song_model.refresh_rows()
+        self.selectionChanged.emit(0)
+
+    def invert_selection(self) -> None:
+        every = set(range(len(self.song_model.rows)))
+        self.song_model.selected = every - self.song_model.selected
+        self.song_model.refresh_rows()
+        self.selectionChanged.emit(len(self.song_model.selected))
+
+    def select_in_between(self) -> None:
+        """Fill in everything between the first and last picked row."""
+        chosen = self.song_model.selected
+        if len(chosen) < 2:
+            return
+        self.song_model.selected = set(range(min(chosen), max(chosen) + 1))
+        self.song_model.refresh_rows()
+        self.selectionChanged.emit(len(self.song_model.selected))
+
+    def checked_rows(self) -> list[Any]:
+        return [self.song_model.rows[i]
+                for i in sorted(self.song_model.selected)
+                if i < len(self.song_model.rows)]
+
+    def checked_ids(self) -> list[int]:
+        return [int(r["id"]) for r in self.checked_rows()]
 
     def scroll_to_playing(self) -> None:
         model = self.song_model
@@ -671,6 +788,49 @@ def make_toast(parent: QWidget, theme: Any) -> Toast:
     effect.setColor(QColor(0, 0, 0, 160))
     toast.setGraphicsEffect(effect)
     return toast
+
+
+class SelectionBar(QWidget):
+    """The contextual bar a long-press brings up, as on Android."""
+
+    def __init__(self, view: Any, theme: Any, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.view = view
+        self.theme = theme
+        self.setObjectName("SelectionBar")
+        self.hide()
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(6)
+
+        self.close_button = IconButton("close", T.sel_done, 20, theme.c("text"))
+        self.close_button.clicked.connect(view.exit_selection)
+        layout.addWidget(self.close_button)
+
+        self.count = QLabel(T.sel_none_yet)
+        self.count.setStyleSheet("font-weight: 600;")
+        layout.addWidget(self.count)
+        layout.addStretch(1)
+
+        for icon_name, tip, handler in (
+            ("check", T.sel_all, view.select_all),
+            ("sort", T.sel_between, view.select_in_between),
+            ("refresh", T.sel_invert, view.invert_selection),
+            ("close", T.sel_clear, view.clear_selection),
+        ):
+            button = IconButton(icon_name, tip, 19, theme.c("text_dim"))
+            button.clicked.connect(handler)
+            layout.addWidget(button)
+
+        self.more_button = IconButton("more", T.sel_more, 20, theme.c("text"))
+        layout.addWidget(self.more_button)
+        view.selectionChanged.connect(self.set_count)
+
+    def set_count(self, count: int) -> None:
+        self.count.setText(T.sel_count.format(n=count) if count else T.sel_none_yet)
+        self.setVisible(self.view.selection_mode)
+        self.more_button.setEnabled(count > 0)
 
 
 class EmptyState(QWidget):

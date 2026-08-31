@@ -81,11 +81,12 @@ class QueueView(SongListView):
 
     def __init__(self, theme: Any, parent: QWidget | None = None) -> None:
         super().__init__(theme, numbered=True, parent=parent)
-        self.setDragEnabled(True)
-        self.setAcceptDrops(True)
-        self.setDropIndicatorShown(True)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        # Reordering is a finger gesture now - hold a row, then drag it - so
+        # Qt's own drag and drop would only fight for the same button.
+        self.setDragEnabled(False)
+        self.setAcceptDrops(False)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
+        self.delegate.handle = True
 
     def dragEnterEvent(self, event: Any) -> None:  # noqa: N802
         if event.source() is self:
@@ -223,25 +224,31 @@ class NowPlayingPanel(QWidget):
         self.shuffle_button.clicked.connect(
             lambda: self.controller.set_shuffle(not self.controller.shuffle)
         )
-        self.prev_button = IconButton("prev", T.tip_prev, 30, text)
-        self.prev_button.clicked.connect(self.controller.previous)
-        self.play_button = IconButton("play", T.tip_play, 34, self.theme.c("accent"))
+        self.rewind_button = IconButton("rewind", T.tip_rewind, 22, dim)
+        self.rewind_button.clicked.connect(lambda: self.controller.seek_relative(-10000))
+        self.prev_button = IconButton("prev", T.tip_prev_hold, 30, text)
+        self.play_button = IconButton("play", T.tip_play_hold, 34, self.theme.c("accent"))
         self.play_button.setFixedSize(QSize(62, 62))
         self.play_button.setStyleSheet(
             "QToolButton { background: %s; border-radius: 31px; }"
             "QToolButton:hover { background: %s; }"
             % (self.theme.c("surface2"), self.theme.c("surface3"))
         )
-        self.play_button.clicked.connect(self.controller.toggle)
-        self.next_button = IconButton("next", T.tip_next, 30, text)
-        self.next_button.clicked.connect(self.controller.next)
+        self.next_button = IconButton("next", T.tip_next_hold, 30, text)
+        self.forward_button = IconButton("forward", T.tip_forward, 22, dim)
+        self.forward_button.clicked.connect(lambda: self.controller.seek_relative(10000))
+        from .main_window import install_transport_holds
+        self.holds = install_transport_holds(
+            self.controller, self.prev_button, self.play_button, self.next_button
+        )
         self.repeat_button = IconButton("repeat", T.tip_repeat, 22, dim)
         self.repeat_button.setCheckable(True)
         self.repeat_button.clicked.connect(self.controller.cycle_repeat)
 
         controls.addStretch(1)
-        for widget in (self.shuffle_button, self.prev_button, self.play_button,
-                       self.next_button, self.repeat_button):
+        for widget in (self.shuffle_button, self.rewind_button, self.prev_button,
+                       self.play_button, self.next_button, self.forward_button,
+                       self.repeat_button):
             controls.addWidget(widget)
         controls.addStretch(1)
         layout.addWidget(controls_box)
@@ -304,7 +311,8 @@ class NowPlayingPanel(QWidget):
         self.queue_view.contextRequested.connect(self._queue_context)
         self.tabs.addTab(self.queue_view, T.queue)
 
-        # In the queue the finger can do everything: tap, hold, swipe out, reorder.
+        # In the queue the finger can do everything: tap, hold, drag to scroll,
+        # hold-then-drag to reorder, swipe a row out.
         self.touch = gestures.attach(self.queue_view, swipe=True, reorder=True)
         self.touch.tapped.connect(lambda index: self.controller.play_at(index.row()))
         self.touch.longPressed.connect(self._queue_long_press)
@@ -336,7 +344,18 @@ class NowPlayingPanel(QWidget):
         self.tabs.addTab(self.lyrics_page, T.lyrics)
         self.tabs.setTabVisible(1, bool(settings["show_lyrics"]))
         layout.addWidget(self.tabs, 1)
+
+        # Lyrics scroll under the finger too, and a sideways drag over the
+        # panel turns between the queue and the lyrics.
+        self.lyrics_scroller = gestures.TouchScroller(self.lyrics_scroll)
+        self.page_swipe = gestures.PageSwiper(self.lyrics_label)
+        self.page_swipe.paged.connect(self._page_tabs)
         return panel
+
+    def _page_tabs(self, direction: int) -> None:
+        if not self.tabs.isTabVisible(1):
+            return
+        self.tabs.setCurrentIndex(0 if self.tabs.currentIndex() == 1 else 1)
 
     # -- state --------------------------------------------------------------
     def set_song(self, row: sqlite3.Row | None) -> None:

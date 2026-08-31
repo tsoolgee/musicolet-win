@@ -270,6 +270,8 @@ QStatusBar::item {{ border: none; }}
     border-bottom: 1px solid {accent};
 }}
 #UpdateBanner QLabel {{ color: {text}; font-weight: 600; }}
+#SelectionBar {{ background: {accent_soft}; border-bottom: 1px solid {accent}; }}
+#SelectionBar QLabel {{ color: {text}; }}
 #Credit {{ color: {accent}; font-weight: 600; }}
 #Credit:hover {{ color: {text}; }}
 """

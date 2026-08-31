@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel,
                                QVBoxLayout, QWidget)
 
 from .. import backup as backup_mod
-from .. import icons
+from .. import gestures, icons
 from .. import updater
 from ..config import settings
 from ..db import db
@@ -55,6 +55,28 @@ class UpdateCheck(QThread):
             self.done.emit(updater.fetch_latest(), "")
         except Exception as exc:
             self.done.emit(None, str(exc))
+
+
+def install_transport_holds(controller: Any, prev_button: QWidget,
+                            play_button: QWidget, next_button: QWidget) -> list[Any]:
+    """Tap skips, hold seeks; holding play stops. As on Android."""
+    holds = []
+
+    back = gestures.HoldRepeater(prev_button)
+    back.tapped.connect(controller.previous)
+    back.held.connect(lambda: controller.seek_relative(-5000))
+    holds.append(back)
+
+    forward = gestures.HoldRepeater(next_button)
+    forward.tapped.connect(controller.next)
+    forward.held.connect(lambda: controller.seek_relative(5000))
+    holds.append(forward)
+
+    play = gestures.HoldRepeater(play_button, delay=650, interval=100000)
+    play.tapped.connect(controller.toggle)
+    play.held.connect(controller.stop)
+    holds.append(play)
+    return holds
 
 
 class UpdateBanner(QWidget):
@@ -172,18 +194,18 @@ class PlayerBar(QWidget):
         self.shuffle_button.clicked.connect(
             lambda: self.controller.set_shuffle(not self.controller.shuffle)
         )
-        self.prev_button = IconButton("prev", T.tip_prev, 24, text)
-        self.prev_button.clicked.connect(self.controller.previous)
-        self.play_button = IconButton("play", T.tip_play, 26, self.theme.c("accent"))
+        self.prev_button = IconButton("prev", T.tip_prev_hold, 24, text)
+        self.play_button = IconButton("play", T.tip_play_hold, 26, self.theme.c("accent"))
         self.play_button.setFixedSize(QSize(44, 44))
         self.play_button.setStyleSheet(
             "QToolButton { background: %s; border-radius: 22px; }"
             "QToolButton:hover { background: %s; }"
             % (self.theme.c("surface2"), self.theme.c("surface3"))
         )
-        self.play_button.clicked.connect(self.controller.toggle)
-        self.next_button = IconButton("next", T.tip_next, 24, text)
-        self.next_button.clicked.connect(self.controller.next)
+        self.next_button = IconButton("next", T.tip_next_hold, 24, text)
+        self.holds = install_transport_holds(
+            self.controller, self.prev_button, self.play_button, self.next_button
+        )
         self.repeat_button = IconButton("repeat", T.tip_repeat, 18, dim)
         self.repeat_button.clicked.connect(self.controller.cycle_repeat)
         buttons.addStretch(1)
@@ -358,6 +380,9 @@ class MainWindow(QMainWindow):
         self.refresh_views()
         self.register_media_keys()
         QTimer.singleShot(400, self._first_run)
+        # Always look for a newer build at startup, whatever else happens.
+        if settings["auto_update"]:
+            QTimer.singleShot(2500, lambda: self.check_updates(True))
 
     # -- construction -------------------------------------------------------
     def _build_top_bar(self) -> QWidget:
@@ -744,7 +769,32 @@ class MainWindow(QMainWindow):
             self.now_playing.update_cover()
             QTimer.singleShot(60, self.now_playing.scroll_to_playing)
 
+    def page_tab(self, direction: int) -> None:
+        """Turn to the next browse tab, the way a ViewPager would.
+
+        `direction` is which way the finger went: +1 dragged right.
+        The page follows the finger, so the tab that appears is the one the
+        finger is pulling in from the far side. Left-to-right tabs sit to the
+        right of each other, so dragging right goes back a tab; in a
+        right-to-left layout they sit the other way, so dragging right goes on.
+        """
+        if self.stack.currentIndex() != PAGE_BROWSE:
+            return
+        if self.layoutDirection() != Qt.LayoutDirection.RightToLeft:
+            direction = -direction
+        index = self.tabs.currentIndex() + direction
+        if 0 <= index < self.tabs.count():
+            self.tabs.setCurrentIndex(index)
+
     def _escape(self) -> None:
+        # Selection mode swallows the first Escape, as a contextual bar should.
+        for page in (self.songs_tab, self.folders_tab.page, self.albums_tab.page,
+                     self.artists_tab.page, self.genres_tab.page,
+                     self.playlists_tab.page, self.search_page):
+            view = getattr(page, "list", None) or getattr(page, "songs", None)
+            if view is not None and getattr(view, "selection_mode", False):
+                view.exit_selection()
+                return
         if self.search_box.hasFocus() or self.stack.currentIndex() == PAGE_SEARCH:
             self.search_box.clear()
             self.search_box.clearFocus()
@@ -857,8 +907,6 @@ class MainWindow(QMainWindow):
             self.start_scan(True)
         elif settings["scan_on_start"]:
             self.start_scan(False)
-        if settings["auto_update"]:
-            QTimer.singleShot(4000, lambda: self.check_updates(True))
 
     # -- settings / theme ---------------------------------------------------
     def _settings_changed(self) -> None:

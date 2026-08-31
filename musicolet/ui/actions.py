@@ -72,6 +72,7 @@ def song_context_menu(
     queue_positions: Sequence[int] | None = None,
     playlist_id: int | None = None,
     on_change: Callable[[], None] | None = None,
+    on_multi_select: Callable[[], None] | None = None,
 ) -> QMenu | None:
     """Build the action menu shown over any list of songs."""
     if not rows:
@@ -109,6 +110,8 @@ def song_context_menu(
     menu.addSeparator()
     act(T.ctx_add_playlist, "playlist_add",
         lambda: host.toast(add_to_playlist(parent, ids)))
+    if on_multi_select is not None:
+        act(T.ctx_multi_select, "check", on_multi_select)
 
     if queue_positions is not None:
         act(T.ctx_remove_queue, "close",

@@ -20,14 +20,38 @@ from ..db import db
 from ..library import Group
 from ..strings import T
 from .actions import song_context_menu
-from .common import (GROUP_ROLE, EmptyState, GroupGrid, IconButton, SongListView,
-                     art_pixmap, total_duration_text)
+from .common import (GROUP_ROLE, EmptyState, GroupGrid, IconButton,
+                     SelectionBar, SongListView, art_pixmap,
+                     total_duration_text)
 
 SORT_LABELS = [
     ("title", T.sort_title), ("artist", T.sort_artist), ("album", T.sort_album),
     ("year", T.sort_year), ("added", T.sort_added), ("duration", T.sort_duration),
     ("plays", T.sort_plays), ("path", T.sort_path),
 ]
+
+
+def attach_selection(owner: Any, host: Any, view: SongListView,
+                     layout: QVBoxLayout, position: int) -> SelectionBar:
+    """Give a song list the contextual bar a long-press opens on Android."""
+    bar = SelectionBar(view, host.theme, owner)
+    layout.insertWidget(position, bar)
+
+    def more() -> None:
+        rows = view.checked_rows()
+        if not rows:
+            return
+        menu = song_context_menu(
+            host, owner, rows,
+            playlist_id=getattr(owner, "playlist_id", None),
+            on_change=host.refresh_views,
+        )
+        if menu is not None:
+            menu.exec(bar.more_button.mapToGlobal(
+                QPoint(0, bar.more_button.height())))
+
+    bar.more_button.clicked.connect(more)
+    return bar
 
 
 class SongPage(QWidget):
@@ -105,24 +129,31 @@ class SongPage(QWidget):
         self.list = SongListView(self.theme, numbered=numbered)
         self.list.playRequested.connect(self._play_at)
         self.list.contextRequested.connect(self._context)
+        self.selection = attach_selection(self, host, self.list, layout, 1)
         layout.addWidget(self.list, 1)
         self.empty = EmptyState(T.nothing_here, "song", self.theme)
         layout.addWidget(self.empty, 1)
         self.empty.hide()
 
-        # Right button behaves like a finger.
-        self.touch = gestures.attach(self.list, swipe=False)
-        self.touch.tapped.connect(lambda index: self._play_at(index.row()))
+        # Right button behaves like a finger: tap, hold, drag to scroll,
+        # hold-then-drag to reorder, sideways to remove or to turn the page.
+        self.touch = gestures.attach(self.list, swipe=False, reorder=False, page=True)
+        self.touch.tapped.connect(self._tap)
         self.touch.longPressed.connect(self._long_press)
         self.touch.swiped.connect(lambda index, _d: self._swipe_remove(index.row()))
+        self.touch.reordered.connect(self._reorder)
+        self.touch.paged.connect(self.host.page_tab)
 
     # -- content ------------------------------------------------------------
     def set_content(self, title: str, subtitle: str, rows: Sequence[sqlite3.Row],
                     art_key: str = "", circular: bool = False,
                     playlist_id: int | None = None) -> None:
         self.playlist_id = playlist_id
-        # Swiping a row aside only means something where the row can be removed.
+        # Swiping a row aside, and dragging one to a new spot, only mean
+        # something in a playlist; elsewhere the sideways drag turns the page.
         self.touch.swipe_enabled = playlist_id is not None
+        self.touch.reorder_enabled = playlist_id is not None
+        self.touch.page_enabled = playlist_id is None
         self.title.setText(title)
         self.subtitle.setText(subtitle)
         self.subtitle.setVisible(bool(subtitle))
@@ -175,12 +206,29 @@ class SongPage(QWidget):
         self.host.refresh_views()
         self.host.toast(T.ctx_remove_playlist)
 
+    def _tap(self, index: QModelIndex) -> None:
+        if self.list.selection_mode:
+            self.list.toggle_row(index.row())
+            return
+        self._play_at(index.row())
+
+    def _reorder(self, src: int, dst: int) -> None:
+        if self.playlist_id is None:
+            return
+        ids = self.list.all_ids()
+        if not (0 <= src < len(ids)) or not (0 <= dst < len(ids)):
+            return
+        ids.insert(dst, ids.pop(src))
+        db.set_playlist_songs(self.playlist_id, ids)
+        self.host.refresh_views()
+
     def _long_press(self, index: QModelIndex, global_pos: QPoint) -> None:
         self.list.select_row(index.row())
         rows = self.list.selected_rows() or [self.list.song_model.rows[index.row()]]
         menu = song_context_menu(
             self.host, self, rows, playlist_id=self.playlist_id,
             on_change=self.host.refresh_views,
+            on_multi_select=lambda: self.list.enter_selection(index.row()),
         )
         if menu is not None:
             menu.exec(global_pos)
@@ -273,9 +321,10 @@ class BrowseTab(QWidget):
         self.stack.addWidget(self.empty)
         self.current_group: Group | None = None
 
-        self.touch = gestures.attach(self.grid)
+        self.touch = gestures.attach(self.grid, page=True)
         self.touch.tapped.connect(self._tap)
         self.touch.longPressed.connect(self._long_press)
+        self.touch.paged.connect(self.host.page_tab)
 
     def refresh(self) -> None:
         groups = {
@@ -461,16 +510,16 @@ class SongsTab(QWidget):
             lambda pos: self.host.controller.play_songs(self.list.all_ids(), pos)
         )
         self.list.contextRequested.connect(self._context)
+        self.selection = attach_selection(self, host, self.list, layout, 1)
         layout.addWidget(self.list, 1)
         self.empty = EmptyState(T.no_music_yet, "song", self.theme)
         layout.addWidget(self.empty, 1)
         self.empty.hide()
 
-        self.touch = gestures.attach(self.list)
-        self.touch.tapped.connect(
-            lambda index: self.host.controller.play_songs(self.list.all_ids(), index.row())
-        )
+        self.touch = gestures.attach(self.list, page=True)
+        self.touch.tapped.connect(self._tap)
         self.touch.longPressed.connect(self._long_press)
+        self.touch.paged.connect(self.host.page_tab)
 
     def refresh(self) -> None:
         rows = library.songs(self.sort_key, self.descending)
@@ -529,10 +578,19 @@ class SongsTab(QWidget):
         settings.save()
         self.refresh()
 
+    def _tap(self, index: QModelIndex) -> None:
+        if self.list.selection_mode:
+            self.list.toggle_row(index.row())
+            return
+        self.host.controller.play_songs(self.list.all_ids(), index.row())
+
     def _long_press(self, index: QModelIndex, global_pos: QPoint) -> None:
         self.list.select_row(index.row())
         rows = self.list.selected_rows() or [self.list.song_model.rows[index.row()]]
-        menu = song_context_menu(self.host, self, rows, on_change=self.host.refresh_views)
+        menu = song_context_menu(
+            self.host, self, rows, on_change=self.host.refresh_views,
+            on_multi_select=lambda: self.list.enter_selection(index.row()),
+        )
         if menu is not None:
             menu.exec(global_pos)
 
@@ -597,9 +655,10 @@ class FoldersTab(QWidget):
         splitter.setSizes([300, 700])
         self.splitter = splitter
 
-        self.touch = gestures.attach(self.tree)
+        self.touch = gestures.attach(self.tree, page=True)
         self.touch.tapped.connect(self._tree_tap)
         self.touch.longPressed.connect(self._tree_long_press)
+        self.touch.paged.connect(self.host.page_tab)
 
     # -- tree ---------------------------------------------------------------
     def refresh(self) -> None:
@@ -807,11 +866,12 @@ class PlaylistsTab(QWidget):
         self.current_playlist: int | None = None
         self.current_smart: str | None = None
 
-        self.touch = gestures.attach(self.list)
+        self.touch = gestures.attach(self.list, page=True)
         self.touch.tapped.connect(
             lambda index: self._open_item(self.list.itemFromIndex(index))
         )
         self.touch.longPressed.connect(self._long_press)
+        self.touch.paged.connect(self.host.page_tab)
 
     def refresh(self) -> None:
         self.list.clear()
