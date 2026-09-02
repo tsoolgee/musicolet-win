@@ -184,9 +184,24 @@ def interesting(entry: dict[str, Any]) -> bool:
 
 
 def parse_manifest(reader: ApkReader) -> dict[str, Any]:
-    raw = reader.read("AndroidManifest.xml")
-    if raw is None:
-        return {}
+    # A bundle carries one manifest per split; only the base lists components,
+    # so take whichever one actually describes the app.
+    best: dict[str, Any] = {}
+    for zf in reader.zips:
+        try:
+            raw = zf.read("AndroidManifest.xml")
+        except KeyError:
+            continue
+        try:
+            found = _manifest_of(raw)
+        except Exception:
+            continue
+        if len(found.get("activities", [])) >= len(best.get("activities", [])):
+            best = found
+    return best
+
+
+def _manifest_of(raw: bytes) -> dict[str, Any]:
     xml = BinaryXml(raw)
     result: dict[str, Any] = {"activities": [], "services": [], "receivers": [],
                               "providers": [], "permissions": []}

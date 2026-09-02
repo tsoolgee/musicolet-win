@@ -45,33 +45,47 @@ def _roaming_dir() -> Path:
     return Path(root) / APP_ID
 
 
-def _base_dir() -> Path:
-    """Portable first: a hidden DATA folder beside the executable.
+def _portable_dir() -> Path:
+    return _app_dir() / "DATA"
 
-    Falls back to %APPDATA% only when that folder cannot be written - an
-    install under Program Files, or a read-only stick.
+
+def portable_marker() -> Path:
+    """The file whose presence says "keep my data next to the program"."""
+    return _app_dir() / "portable.flag"
+
+
+def is_portable() -> bool:
+    return portable_marker().is_file() and _writable(_portable_dir())
+
+
+def _base_dir() -> Path:
+    """Where everything is kept.
+
+    The user folder by default, the way a normal Windows program behaves.
+    Portable mode is a deliberate choice made inside the program: it drops a
+    marker beside the executable, and only then is the hidden DATA folder used.
     """
-    portable = _app_dir() / "DATA"
-    if _writable(portable):
+    if is_portable():
+        portable = _portable_dir()
         _hide(portable)
-        _migrate_into(portable)
         return portable
     return _roaming_dir()
 
 
-def _migrate_into(target: Path) -> None:
-    """Carry an older roaming library across on the first portable run."""
-    source = _roaming_dir()
-    if source == target or not source.is_dir():
-        return
-    if (target / "library.db").exists() or (target / "settings.json").exists():
-        return                      # the portable folder is already in use
+DATA_FILES = ("library.db", "settings.json")
+
+
+def copy_data(source: Path, target: Path) -> None:
+    """Copy a data folder somewhere else, database included, safely."""
     import shutil
-    # A live database is a database plus a write-ahead log, and copying the
-    # two as plain files can catch them out of step. Let SQLite make the copy.
+    if source.resolve() == target.resolve():
+        return          # already there: switching back before a restart
+    target.mkdir(parents=True, exist_ok=True)
     old_db = source / "library.db"
     if old_db.is_file():
         try:
+            # A live database is a database plus a write-ahead log, and copying
+            # the two as plain files can catch them out of step. Ask SQLite.
             import sqlite3
             src = sqlite3.connect(str(old_db))
             dst = sqlite3.connect(str(target / "library.db"))
@@ -80,22 +94,13 @@ def _migrate_into(target: Path) -> None:
             dst.close()
             src.close()
         except Exception:
-            try:
-                shutil.copy2(old_db, target / "library.db")
-            except OSError:
-                pass
+            shutil.copy2(old_db, target / "library.db")
     settings_file = source / "settings.json"
     if settings_file.is_file():
-        try:
-            shutil.copy2(settings_file, target / "settings.json")
-        except OSError:
-            pass
+        shutil.copy2(settings_file, target / "settings.json")
     art = source / "artcache"
-    if art.is_dir() and not (target / "artcache").exists():
-        try:
-            shutil.copytree(art, target / "artcache")
-        except OSError:
-            pass
+    if art.is_dir():
+        shutil.copytree(art, target / "artcache", dirs_exist_ok=True)
 
 
 DATA_DIR = _base_dir()
@@ -202,3 +207,26 @@ class Settings:
 
 
 settings = Settings()
+
+
+def switch_storage(to_portable: bool) -> Path:
+    """Move the data to the other location and return where it now lives.
+
+    The folder in use stays untouched, because it is open: the copy goes to
+    the new place and the marker decides which one the next start reads.
+    """
+    target = _portable_dir() if to_portable else _roaming_dir()
+    if to_portable and not _writable(target):
+        raise OSError(f"cannot write to {target}")
+    copy_data(DATA_DIR, target)
+    if to_portable:
+        _hide(target)
+        portable_marker().write_text(
+            "This file keeps Musicolet's data in the DATA folder beside it.\n",
+            encoding="utf-8",
+        )
+    else:
+        marker = portable_marker()
+        if marker.is_file():
+            marker.unlink()
+    return target

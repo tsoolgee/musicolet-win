@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import icons
+from .. import config
 from ..config import settings
 from ..db import db
 from ..player import EQ_FREQUENCIES, EQ_PRESETS, vlc_available
@@ -679,7 +680,46 @@ class SettingsDialog(QDialog):
         self.count_label = QLabel(T.s_indexed.format(n=db.count()))
         self.count_label.setObjectName("Subtle")
         layout.addWidget(self.count_label)
+
+        layout.addWidget(QLabel(T.s_storage))
+        self.storage_label = QLabel("")
+        self.storage_label.setObjectName("Faint")
+        self.storage_label.setWordWrap(True)
+        self.storage_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.storage_label)
+        storage_row = QHBoxLayout()
+        self.storage_button = QPushButton("")
+        self.storage_button.clicked.connect(self._switch_storage)
+        storage_row.addWidget(self.storage_button)
+        storage_row.addStretch(1)
+        layout.addLayout(storage_row)
+        explain = QLabel(T.s_storage_explain)
+        explain.setObjectName("Faint")
+        explain.setWordWrap(True)
+        layout.addWidget(explain)
+        self._refresh_storage()
         return page
+
+    # -- where the data lives ------------------------------------------------
+    def _refresh_storage(self) -> None:
+        portable = config.is_portable()
+        mode = T.s_storage_portable_now if portable else T.s_storage_roaming_now
+        self.storage_label.setText(
+            mode + "\n" + T.s_storage_now.format(path=config.DATA_DIR))
+        self.storage_button.setText(
+            T.s_storage_to_roaming if portable else T.s_storage_to_portable)
+
+    def _switch_storage(self) -> None:
+        to_portable = not config.is_portable()
+        try:
+            target = config.switch_storage(to_portable)
+        except Exception as exc:
+            QMessageBox.warning(self, T.s_storage, T.storage_failed.format(err=exc))
+            return
+        self._refresh_storage()
+        QMessageBox.information(self, T.s_storage,
+                                T.storage_moved.format(path=target))
 
     def _appearance_tab(self) -> QWidget:
         page = QWidget()

@@ -308,6 +308,19 @@ class Strings:
     s_scan_changes = "סריקת שינויים"
     s_full_rescan = "סריקה מלאה מחדש"
     s_indexed = "{n} רצועות במאגר"
+    s_storage = "מיקום הנתונים"
+    s_storage_now = "כרגע: {path}"
+    s_storage_portable_now = "נייד — לצד התוכנה"
+    s_storage_roaming_now = "רגיל — בתיקיית המשתמש"
+    s_storage_to_portable = "העברה לתיקייה שליד התוכנה"
+    s_storage_to_roaming = "העברה לתיקיית המשתמש"
+    s_storage_explain = ("נייד: הכול נשמר בתיקייה מוסתרת בשם DATA ליד קובץ ההרצה, "
+                         "ואפשר להעביר את שניהם לדיסק-און-קי ולהמשיך בכל מחשב.")
+    storage_moved = ("הנתונים הועתקו אל:\n{path}\n\n"
+                     "הפעילו מחדש את התוכנה כדי להשתמש במיקום החדש.\n"
+                     "המיקום הישן נשאר במקומו ולא נמחק.")
+    storage_failed = "ההעברה נכשלה: {err}"
+
     s_theme = "ערכת נושא"
     s_accent = "צבע הדגשה"
     s_tray_close = "להמשיך לנגן במגש כשסוגרים את החלון"
