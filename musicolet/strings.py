@@ -103,7 +103,7 @@ class Strings:
 
     # -- playlists ----------------------------------------------------------
     new_playlist = "רשימה חדשה"
-    import_m3u = "ייבוא m3u."
+    import_m3u = "ייבוא m3u..."
     export_m3u = "ייצוא m3u..."
     auto_playlists = "רשימות אוטומטיות"
     your_playlists = "הרשימות שלי"
